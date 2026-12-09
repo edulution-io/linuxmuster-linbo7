@@ -3,7 +3,7 @@
 # linbo_driverpostsync
 # Deploys image-assigned Windows driver profiles selected by client DMI.
 # ahmed.alani@netzint.de
-# 20260718
+# 20261202
 #
 
 
@@ -32,71 +32,84 @@ driver_log(){
 }
 
 
-request_registry_action(){
-  local action="$1"
-  local inf_count="$2"
+# report_status <result>
+# Uploads one line for the server's <host>_drivers.status, which keeps the
+# latest line per image (field 3) like <host>_image.status. Profile and image
+# names hold no blanks, so every field is a single word. Never changes the
+# outcome of the run.
+report_status(){
+  local result="$1"
+  local profiles
 
-  case "$action" in
-    task)
-      cat > "$DRIVERPOSTSYNC_REGISTRY_FILE" << 'REG'
+  profiles=$(echo $MATCHED_FOLDERS | tr ' ' ',')
+  [ -n "$profiles" ] || profiles="-"
+  printf '%s drivers: %s format=1 result=%s profiles=%s inf=%s install=%s rc=%s token=%s\n' \
+    "$(date +%Y%m%d%H%M)" "$DRIVERPOSTSYNC_IMAGE" "$result" "$profiles" \
+    "${INF_COUNT:-0}" "${DRIVERPOSTSYNC_INSTALL_METHOD:--}" "${DRIVERPOSTSYNC_RC:-0}" \
+    "${DRIVERPOSTSYNC_TOKEN:--}" \
+    > "$DRIVERPOSTSYNC_STATUS_FILE" 2>/dev/null || return 0
+  sendlog "$DRIVERPOSTSYNC_STATUS_FILE" > /dev/null 2>&1
+  return 0
+}
+
+
+# new_token
+# Prints a random hex token that ties a staging to the result the batch
+# leaves in Windows; linbo_driverresult reports both before the next sync.
+new_token(){
+  local token
+
+  token=$(tr -d '-' < /proc/sys/kernel/random/uuid 2>/dev/null | cut -c1-16)
+  case "$token" in
+    ""|*[!a-f0-9]*) token=$(printf '%08x%08x' "$(date +%s)" "$$") ;;
+  esac
+  echo "$token"
+}
+
+
+# staging_result
+# Classifies a run that got past profile matching, for report_status. When
+# nothing was staged, an error counts, as it may be the reason: a profile that
+# failed to download leaves no INF files, an unreadable match.conf no match,
+# and a target that could not be cleared may still hold an earlier run's
+# drivers. Staged drivers stay "staged"; rc then shows a partial failure.
+staging_result(){
+  if [ "$DRIVERPOSTSYNC_BATCH_READY" = "1" ]; then
+    echo "staged"
+  elif [ "${DRIVERPOSTSYNC_RC:-0}" != "0" ]; then
+    echo "failed"
+  elif [ -z "$MATCHED_FOLDERS" ]; then
+    echo "no-match"
+  else
+    echo "no-inf"
+  fi
+}
+
+
+# The image sync restores the registry hives from the image, so a RunOnce
+# value written by an earlier run is gone at this point. reged cannot delete
+# values either: a .reg line "name"=- is stored as the string "-". Only the
+# fallback therefore changes the registry.
+register_runonce_fallback(){
+  local inf_count="$1"
+
+  cat > "$DRIVERPOSTSYNC_REGISTRY_FILE" << 'REG'
 Windows Registry Editor Version 5.00
 
 [HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce]
-"LinboDriverInstall"=-
-"!LinboDriverInstall"=-
-REG
-      driver_log "SYSTEM startup task detected; legacy RunOnce values will be removed."
-      ;;
-    fallback)
-      cat > "$DRIVERPOSTSYNC_REGISTRY_FILE" << 'REG'
-Windows Registry Editor Version 5.00
-
-[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce]
-"LinboDriverInstall"=-
 "!LinboDriverInstall"="cmd.exe /d /s /c C:\\Drivers\\LINBO\\pnputil-install.cmd"
 REG
-      driver_log "Warning: SYSTEM startup task missing; !LinboDriverInstall fallback requires an administrator logon."
-      ;;
-    remove)
-      cat > "$DRIVERPOSTSYNC_REGISTRY_FILE" << 'REG'
-Windows Registry Editor Version 5.00
-
-[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce]
-"LinboDriverInstall"=-
-"!LinboDriverInstall"=-
-REG
-      ;;
-    *)
-      driver_log "Invalid registry action: $action"
-      return 1
-      ;;
-  esac
+  driver_log "Warning: SYSTEM startup task missing; !LinboDriverInstall fallback requires an administrator logon."
 
   linbo_patch_registry "$DRIVERPOSTSYNC_REGISTRY_FILE" > "$DRIVERPOSTSYNC_REGISTRY_LOG" 2>&1
   DRIVERPOSTSYNC_REGISTRY_RC=$?
   tee -a "$DRIVERPOSTSYNC_LOG" < "$DRIVERPOSTSYNC_REGISTRY_LOG"
   if [ "$DRIVERPOSTSYNC_REGISTRY_RC" = "0" ]; then
-    case "$action" in
-      task)
-        driver_log "Driver auto-install: $inf_count INF files, persistent SYSTEM startup task ready"
-        ;;
-      fallback)
-        driver_log "RunOnce fallback registered for $inf_count INF files; administrator logon required"
-        ;;
-      remove)
-        if [ "$DRIVERPOSTSYNC_CLEANUP" = "1" ]; then
-          driver_log "Removed stale LinboDriverInstall RunOnce values."
-        else
-          driver_log "Removed stale LinboDriverInstall RunOnce values"
-        fi
-        ;;
-    esac
+    DRIVERPOSTSYNC_INSTALL_METHOD="runonce"
+    driver_log "RunOnce fallback registered for $inf_count INF files; administrator logon required"
   else
-    if [ "$action" = "remove" ] && [ "$DRIVERPOSTSYNC_CLEANUP" = "1" ]; then
-      driver_log "Warning: linbo_patch_registry returned $DRIVERPOSTSYNC_REGISTRY_RC while removing RunOnce; some LINBO 7.4 releases do not provide a reliable exit status, inspect helper output."
-    else
-      driver_log "Warning: linbo_patch_registry returned $DRIVERPOSTSYNC_REGISTRY_RC while requesting RunOnce $action; some LINBO 7.4 releases do not provide a reliable exit status, inspect helper output."
-    fi
+    DRIVERPOSTSYNC_INSTALL_METHOD="none"
+    driver_log "Warning: linbo_patch_registry returned $DRIVERPOSTSYNC_REGISTRY_RC; RunOnce fallback not registered, inspect helper output."
   fi
   rm -f "$DRIVERPOSTSYNC_REGISTRY_FILE" "$DRIVERPOSTSYNC_REGISTRY_LOG"
   return 0
@@ -165,7 +178,6 @@ cleanup_managed_state(){
     driver_log "Failed to clear managed target or image cache."
     DRIVERPOSTSYNC_RC=1
   fi
-  request_registry_action remove 0
 }
 
 
@@ -255,7 +267,13 @@ DRIVERPOSTSYNC_BATCH_FILE="$DRIVERPOSTSYNC_TARGET/pnputil-install.cmd"
 DRIVERPOSTSYNC_BATCH_TEMP=""
 DRIVERPOSTSYNC_REGISTRY_FILE="/tmp/linbo-driver-install.$$.reg"
 DRIVERPOSTSYNC_REGISTRY_LOG="/tmp/linbo-driverpostsync-registry.$$"
+DRIVERPOSTSYNC_STATUS_FILE="/tmp/drivers.status"
+DRIVERPOSTSYNC_INSTALL_METHOD="-"
+DRIVERPOSTSYNC_TOKEN="-"
+DRIVERPOSTSYNC_STAGING_FILE="$DRIVERPOSTSYNC_TARGET/linbo-staging.txt"
 DRIVERPOSTSYNC_CLEANUP=0
+MATCHED_FOLDERS=""
+INF_COUNT=0
 
 if [ "$#" -eq 0 ]; then
   DRIVERPOSTSYNC_CLEANUP=1
@@ -271,6 +289,7 @@ if ! windows_target_present; then
     driver_log "Non-Windows target detected; driver integration skipped."
   fi
   persist_driver_log
+  report_status "not-windows"
   exit 0
 fi
 
@@ -278,12 +297,15 @@ fi
 if [ "$#" -eq 0 ]; then
   cleanup_managed_state
   persist_driver_log
+  report_status "cleanup"
   exit "$DRIVERPOSTSYNC_RC"
 fi
 
 if ! mkdir -p "$DRIVERPOSTSYNC_CACHE" "$DRIVERPOSTSYNC_MATCH_CACHE"; then
   driver_log "Failed to create the driver profile cache."
+  DRIVERPOSTSYNC_RC=1
   persist_driver_log
+  report_status "failed"
   exit 1
 fi
 
@@ -481,7 +503,11 @@ for FOLDER in $MATCHED_FOLDERS; do
     continue
   fi
 
-  if sync_profile_payload -a --delete --timeout=120 "$LINBOSERVER::linbo/drivers/$FOLDER/" "$STAGING_PROFILE/" > "$DRIVERPOSTSYNC_RSYNC_LOG" 2>&1; then
+  # Unchanged files are hard-linked from the last-known-good cache instead of
+  # being downloaded again; rsync copies them locally if linking fails.
+  LINK_DEST=""
+  [ -d "$ACTIVE_PROFILE" ] && LINK_DEST="--link-dest=$ACTIVE_PROFILE"
+  if sync_profile_payload -a --delete --timeout=120 ${LINK_DEST:+"$LINK_DEST"} "$LINBOSERVER::linbo/drivers/$FOLDER/" "$STAGING_PROFILE/" > "$DRIVERPOSTSYNC_RSYNC_LOG" 2>&1; then
     tee -a "$DRIVERPOSTSYNC_LOG" < "$DRIVERPOSTSYNC_RSYNC_LOG"
     SWAP_OK=1
     if [ -d "$ACTIVE_PROFILE" ] && ! mv "$ACTIVE_PROFILE" "$PREVIOUS_PROFILE"; then
@@ -583,6 +609,7 @@ fi
 
 DRIVERPOSTSYNC_BATCH_READY=0
 if [ "$INF_COUNT" -gt 0 ]; then
+  DRIVERPOSTSYNC_TOKEN=$(new_token)
   DRIVERPOSTSYNC_BATCH_TEMP=$(mktemp "$DRIVERPOSTSYNC_TARGET/.pnputil-install.cmd.tmp.XXXXXX" 2>/dev/null)
   if [ -n "$DRIVERPOSTSYNC_BATCH_TEMP" ] &&
      printf '@echo off\r\n' > "$DRIVERPOSTSYNC_BATCH_TEMP" &&
@@ -593,6 +620,7 @@ if [ "$INF_COUNT" -gt 0 ]; then
      printf '>>"%%LINBO_LOG%%" echo [%%DATE%% %%TIME%%] Starting LINBO driver installation.\r\n' >> "$DRIVERPOSTSYNC_BATCH_TEMP" &&
      printf '"%%SystemRoot%%\\System32\\pnputil.exe" /add-driver C:\\Drivers\\LINBO\\*.inf /subdirs /install >>"%%LINBO_LOG%%" 2>&1\r\n' >> "$DRIVERPOSTSYNC_BATCH_TEMP" &&
      printf 'set "LINBO_RC=%%ERRORLEVEL%%"\r\n' >> "$DRIVERPOSTSYNC_BATCH_TEMP" &&
+     printf '>"C:\\Drivers\\LINBO\\linbo-result.txt" echo token=%s rc=%%LINBO_RC%%\r\n' "$DRIVERPOSTSYNC_TOKEN" >> "$DRIVERPOSTSYNC_BATCH_TEMP" &&
      printf 'if "%%LINBO_RC%%"=="0" goto success\r\n' >> "$DRIVERPOSTSYNC_BATCH_TEMP" &&
      printf 'if "%%LINBO_RC%%"=="259" goto no_action\r\n' >> "$DRIVERPOSTSYNC_BATCH_TEMP" &&
      printf 'if "%%LINBO_RC%%"=="1641" goto success\r\n' >> "$DRIVERPOSTSYNC_BATCH_TEMP" &&
@@ -611,8 +639,15 @@ if [ "$INF_COUNT" -gt 0 ]; then
      mv "$DRIVERPOSTSYNC_BATCH_TEMP" "$DRIVERPOSTSYNC_BATCH_FILE"; then
     DRIVERPOSTSYNC_BATCH_TEMP=""
     DRIVERPOSTSYNC_BATCH_READY=1
+    if ! printf 'image=%s token=%s\n' "$DRIVERPOSTSYNC_IMAGE" "$DRIVERPOSTSYNC_TOKEN" \
+         > "$DRIVERPOSTSYNC_STAGING_FILE" 2>/dev/null; then
+      driver_log "Warning: could not write linbo-staging.txt; the Windows result will not be reported."
+      rm -f "$DRIVERPOSTSYNC_STAGING_FILE"
+      DRIVERPOSTSYNC_TOKEN="-"
+    fi
   else
     driver_log "Failed to create pnputil-install.cmd; installation disabled."
+    DRIVERPOSTSYNC_TOKEN="-"
     [ -z "$DRIVERPOSTSYNC_BATCH_TEMP" ] || rm -f "$DRIVERPOSTSYNC_BATCH_TEMP"
     rm -f "$DRIVERPOSTSYNC_BATCH_FILE"
     DRIVERPOSTSYNC_INSTALL_READY=0
@@ -623,17 +658,17 @@ fi
 detect_system_task
 
 if [ "$DRIVERPOSTSYNC_BATCH_READY" = "1" ] && [ "$DRIVERPOSTSYNC_TASK_READY" = "1" ]; then
-  request_registry_action task "$INF_COUNT"
+  DRIVERPOSTSYNC_INSTALL_METHOD="task"
+  driver_log "SYSTEM startup task detected; no RunOnce fallback registered."
+  driver_log "Driver auto-install: $INF_COUNT INF files, persistent SYSTEM startup task ready"
 elif [ "$DRIVERPOSTSYNC_BATCH_READY" = "1" ]; then
-  request_registry_action fallback "$INF_COUNT"
+  register_runonce_fallback "$INF_COUNT"
+elif [ "$DRIVERPOSTSYNC_INSTALL_READY" != "1" ]; then
+  driver_log "Driver payload unavailable — no RunOnce fallback registered."
 else
-  if [ "$DRIVERPOSTSYNC_INSTALL_READY" != "1" ]; then
-    driver_log "Driver payload unavailable — clearing RunOnce fallbacks."
-  else
-    driver_log "No INF files found — clearing RunOnce fallbacks."
-  fi
-  request_registry_action remove 0
+  driver_log "No INF files found — no RunOnce fallback registered."
 fi
 
 persist_driver_log
+report_status "$(staging_result)"
 exit "$DRIVERPOSTSYNC_RC"
