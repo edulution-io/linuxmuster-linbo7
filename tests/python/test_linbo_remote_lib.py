@@ -313,22 +313,16 @@ def test_build_onboot_cmds_with_noauto_and_disablegui():
     assert buildOnbootCmds(['sync:1'], noauto=True, disablegui=True) == 'sync:1,noauto,disablegui'
 
 
-def test_build_onboot_cmds_with_secrets_line():
-    assert buildOnbootCmds(
-        ['upload_image:1'], secrets_line='linbo:somehash',
-    ) == 'linbo:somehash,upload_image:1'
-
-
 def test_build_onboot_cmds_noauto_only_no_commands():
     assert buildOnbootCmds([], noauto=True) == 'noauto'
 
 
 def test_build_onboot_cmds_dry_run_comes_first():
-    # must be first, before secrets_line even, so linbofs' init.sh has the
+    # must be first, so linbofs' init.sh has the
     # flag active for the whole boot command sequence
     assert buildOnbootCmds(
-        ['upload_image:1'], noauto=True, secrets_line='linbo:somehash', dry_run=True,
-    ) == 'dryrun,linbo:somehash,upload_image:1,noauto'
+        ['upload_image:1'], noauto=True, dry_run=True,
+    ) == 'dryrun,upload_image:1,noauto'
 
 
 # --- tmux session / per-run logfile naming ------------------------------------------

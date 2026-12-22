@@ -7,6 +7,24 @@
 # Date         : 20261018
 #
 
+#### functions begin ####
+
+# strip_onboot_passwords cmddir
+# onboot command files of earlier versions may contain the linbo password
+strip_onboot_passwords(){
+  local cmdfile
+  for cmdfile in "$1"/*.cmd; do
+    [ -f "$cmdfile" ] || continue
+    grep -qE '(^|,)linbo:' "$cmdfile" || continue
+    # a password may contain a comma: remove everything up to the next command
+    perl -pi -e 's/(^|,)linbo:.*?,(?=(partition|label|format|initcache|new|sync|postsync|start|prestart|create_image|create_qdiff|upload_image|upload_qdiff|reboot|halt)\b)/$1/' "$cmdfile"
+    echo "Removed the linbo password from $cmdfile."
+  done
+}
+
+#### functions end ####
+
+
 # read environment & setup values
 . /usr/share/linuxmuster/helperfunctions.sh
 
@@ -26,6 +44,12 @@ chown nobody $LINBOLOGDIR -R
 if [ -d "$LINBOIMGDIR" ]; then
   find "$LINBOIMGDIR" -type f -name "*.macct" -exec chown root:root {} + -exec chmod 600 {} +
 fi
+
+strip_onboot_passwords "$LINBODIR/linbocmd"
+
+# logs of earlier versions may contain the linbo password
+find "$LINBOLOGDIR" -type f \( -name '*.log*' -o -name '*.gz' \) \
+  -exec "$LINBOSHAREDIR/mask-linbo-password.sh" {} +
 
 # create dropbear ssh keys
 for i in rsa ecdsa ed25519; do

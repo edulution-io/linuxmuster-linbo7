@@ -341,22 +341,20 @@ def getGroupRoomDevices(school='default-school'):
     return getDevicesArray(fieldnrs='0,1,2,10', pxeflag='1,2', school=school)
 
 
-def buildOnbootCmds(commands, noauto=False, disablegui=False, secrets_line=None, dry_run=False):
+def buildOnbootCmds(commands, noauto=False, disablegui=False, dry_run=False):
     """
     Assemble the comma-separated onboot command string written to a client's
     linbocmd/<hostname>.cmd file (-p mode).
 
-    secrets_line: the "linbo:<password-hash>" line from /etc/rsyncd.secrets,
-        prepended when the command list contains an upload command - same as
-        the bash version does. Passing it is the caller's decision (it knows
-        whether an upload_image/upload_qdiff command is present); this
-        function only assembles the string.
+    The file is served by the anonymous [linbo] rsync module, so it must never
+    contain credentials: a client gets those for an upload per ssh, see
+    rsync-pre-download.sh.
 
     dry_run: prepends the literal "dryrun" token - linbofs' init.sh
         recognizes it (like "noauto"/"disablegui") and prepends --dry-run to
         every linbo_wrapper invocation for the rest of that boot's command
-        sequence, so it must come first, before secrets_line even, to be in
-        effect for the whole sequence.
+        sequence, so it must come first to be in effect for the whole
+        sequence.
 
     The literal "noauto"/"disablegui"/"dryrun" tokens must not change -
     linbofs' client-side init.sh matches them by that exact name.
@@ -364,8 +362,6 @@ def buildOnbootCmds(commands, noauto=False, disablegui=False, secrets_line=None,
     parts = []
     if dry_run:
         parts.append('dryrun')
-    if secrets_line:
-        parts.append(secrets_line)
     parts.extend(commands)
     if noauto:
         parts.append('noauto')

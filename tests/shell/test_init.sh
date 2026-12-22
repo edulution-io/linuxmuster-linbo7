@@ -15,7 +15,8 @@ SCRIPT="$(dirname "$0")/../../src/linbofs/init.sh"
 
 oneTimeSetUp() {
   . "$(dirname "$0")/lib/extract_function.sh"
-  extract_function "$SCRIPT" run_with_status last_output_lines > "$SHUNIT_TMPDIR/init_functions.sh"
+  extract_function "$SCRIPT" run_with_status last_output_lines \
+    has_upload_cmd request_upload_credentials > "$SHUNIT_TMPDIR/init_functions.sh"
   . "$SHUNIT_TMPDIR/init_functions.sh"
 }
 
@@ -81,6 +82,30 @@ test_last_output_lines_prints_the_last_n_lines() {
 
 test_last_output_lines_prints_nothing_without_output() {
   assertEquals "" "$(last_output_lines)"
+}
+
+test_has_upload_cmd() {
+  assertTrue 'has_upload_cmd "create_image:1,upload_image:1"'
+  assertTrue 'has_upload_cmd "upload_qdiff:2"'
+  assertFalse 'has_upload_cmd "sync:1,start:1"'
+}
+
+test_request_upload_credentials_asks_for_the_own_host() {
+  SECRETS="$SHUNIT_TMPDIR/rsyncd.secrets"
+  rm -f "$SECRETS"
+  LINBOSERVER="10.0.0.1"
+  HOSTNAME="pc01"
+  rsync() { echo "$1" > "$SHUNIT_TMPDIR/request"; echo "linbo:x" > "$SECRETS"; }
+  assertTrue 'request_upload_credentials "$SECRETS"'
+  assertEquals "10.0.0.1::linbo/linbocmd/pc01.secrets" "$(cat "$SHUNIT_TMPDIR/request")"
+}
+
+test_request_upload_credentials_fails_without_answer() {
+  SECRETS="$SHUNIT_TMPDIR/rsyncd.secrets"
+  rm -f "$SECRETS"
+  rsync() { return 23; }
+  sleep() { :; }
+  assertFalse 'request_upload_credentials "$SECRETS"'
 }
 
 . "$(dirname "$0")/shunit2"
