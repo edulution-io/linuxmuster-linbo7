@@ -9,6 +9,35 @@
 # Date         : 20260921
 #
 
+#### functions begin ####
+
+# is_own_file requested_host client_host
+# true if the client requests a file which is named after itself
+is_own_file(){
+  case "$2" in
+    ""|*[!A-Za-z0-9-]*) return 1 ;;
+  esac
+  [ "$(echo "$1" | tr A-Z a-z)" = "$(echo "$2" | tr A-Z a-z)" ]
+}
+
+# mark_upload cmdfile marker
+# remember that a client fetched onboot commands which upload an image
+mark_upload(){
+  rm -f "$2"
+  grep -qsE '(^|,)upload_(image|qdiff):' "$1" || return 0
+  mkdir -p -m 700 "$(dirname "$2")"
+  : > "$2"
+}
+
+# upload_marked marker
+# the client requests the credentials right after it fetched the commands
+upload_marked(){
+  [ -n "$(find "$1" -type f -mmin -30 2> /dev/null)" ]
+}
+
+#### functions end ####
+
+
 # read in linuxmuster specific environment
 source /usr/share/linuxmuster/helperfunctions.sh || exit 1
 
@@ -43,6 +72,15 @@ echo "$STAGINGFILE" > "$PIDFILE"
 
 # fetch host & domainname
 do_rsync_hostname
+# host of an onboot command file by its registered ip, reverse dns may fail
+case "$EXT" in
+  cmd|secrets)
+    CMDHOST="$(get_hostname "$RSYNC_HOST_ADDR")"
+    [ -n "$CMDHOST" ] || CMDHOST="$compname"
+    CMDHOST="$(echo "$CMDHOST" | tr A-Z a-z)"
+    UPLOADMARKER="/run/linuxmuster-linbo/upload/$CMDHOST"
+  ;;
+esac
 
 # recognize download request of local grub.cfg
 stringinstring ".grub.cfg" "$FILE" && EXT="grub-local"
@@ -106,6 +144,7 @@ case $EXT in
     if [ -s "$STAGINGFILE" ]; then
       case "$EXT" in
         log)
+          "$(dirname "$0")/mask-linbo-password.sh" "$STAGINGFILE"
           cat "$STAGINGFILE" >> "$targetfile"
         ;;
         status)
@@ -130,6 +169,26 @@ case $EXT in
       esac
       rm -f "$STAGINGFILE"
       #touch "$STAGINGFILE"
+    fi
+  ;;
+
+  # client fetches its onboot commands
+  cmd)
+    is_own_file "$BASE" "$CMDHOST" && mark_upload "$FILE" "$UPLOADMARKER"
+  ;;
+
+  # client requests the credentials for an onboot image upload: they are sent
+  # per ssh like linbo-remote -c does, never served by this module
+  secrets)
+    if is_own_file "$BASE" "$CMDHOST" && upload_marked "$UPLOADMARKER"; then
+      if linbo-scp /etc/rsyncd.secrets "${RSYNC_HOST_ADDR}:/tmp"; then
+        echo "Upload credentials sent to $CMDHOST."
+        rm -f "$UPLOADMARKER"
+      else
+        echo "ERROR: Sending upload credentials to $CMDHOST failed!"
+      fi
+    else
+      echo "No pending upload for $CMDHOST, credentials request for $BASE refused."
     fi
   ;;
 

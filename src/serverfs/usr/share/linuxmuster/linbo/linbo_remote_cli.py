@@ -196,18 +196,6 @@ def onbootCmdFile(hostname):
     return os.path.join(environment.LINBODIR, 'linbocmd', f'{hostname}.cmd')
 
 
-def readSecretsLine():
-    """The "linbo:<hash>" line from /etc/rsyncd.secrets, or None if absent."""
-    try:
-        with open(SECRETS_FILE) as f:
-            for line in f:
-                if line.startswith('linbo:'):
-                    return line.strip()
-    except OSError:
-        pass
-    return None
-
-
 def fixOnbootDirPermissions():
     """chown nobody:root, chmod 660 on every file in linbocmd/ - matches the
     bash version applying this to the whole directory, not just the files
@@ -563,9 +551,8 @@ def main(argv=None):
             usageError('No valid hosts in list!')
 
     # --- onboot command files (-p, and/or bare -n/-d) ------------------------
-    secrets_line = readSecretsLine() if needs_secrets else None
     onboot_string = lib.buildOnbootCmds(
-        parsed_cmds if is_onboot else [], noauto=noauto, disablegui=disablegui, secrets_line=secrets_line,
+        parsed_cmds if is_onboot else [], noauto=noauto, disablegui=disablegui,
         dry_run=dry_run if is_onboot else False,
     )
     if onboot_string:

@@ -303,6 +303,24 @@ disable_auto(){
           s|^[Aa][Uu][Tt][Oo][Ii][Nn][Ii][Tt][Cc][Aa][Cc][Hh][Ee].*|AutoInitCache = no|g' -i /start.conf
 }
 
+# true if the given linbo command string uploads an image
+has_upload_cmd(){
+  echo "$1" | grep -qE '(^|,)upload_(image|qdiff):'
+}
+
+# ask the server for the upload credentials, it sends them per ssh to
+# /tmp/rsyncd.secrets
+request_upload_credentials(){
+  local secrets="${1:-/tmp/rsyncd.secrets}"
+  local i
+  for i in 1 2 3; do
+    [ -s "$secrets" ] && return 0
+    [ "$i" = "1" ] || sleep 2
+    rsync "$LINBOSERVER::linbo/linbocmd/$HOSTNAME.secrets" /tmp/dummy &> /dev/null || true
+  done
+  [ -s "$secrets" ]
+}
+
 # handle autostart from cmdline
 set_autostart() {
   # return if autostart shall be suppressed generally
@@ -555,6 +573,12 @@ network
 
 # execute linbo commands given on commandline
 if [ -s /linbocmd ]; then
+  if has_upload_cmd "$(cat /linbocmd)"; then
+    # reload environment written by network()
+    source /.env
+    secretsflag="yes"
+    request_upload_credentials || echo "No upload credentials received from $LINBOSERVER."
+  fi
   OIFS="$IFS"
   IFS=","
   dryrunflag=""
@@ -588,6 +612,8 @@ if [ -s /linbocmd ]; then
     fi
   done
   IFS="$OIFS"
+  # keep credentials which linbo-remote -c sent meanwhile
+  [ -n "$secretsflag" ] && rm -f /tmp/rsyncd.secrets
 fi
 
 # autoinitcache in case of nogui (its exit status is 1 if there is nothing

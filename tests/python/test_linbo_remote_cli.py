@@ -308,6 +308,21 @@ def test_onboot_writes_file_with_noauto_and_disablegui(monkeypatch, tmp_path, ca
     assert 'Preparing onboot linbo tasks:' in capsys.readouterr().out
 
 
+def test_onboot_upload_writes_no_credentials(monkeypatch, tmp_path):
+    secrets = tmp_path / 'rsyncd.secrets'
+    secrets.write_text('linbo:Muster!\n')
+    monkeypatch.setattr(cli, 'SECRETS_FILE', str(secrets))
+    monkeypatch.setattr(cli.environment, 'LINBODIR', str(tmp_path))
+    (tmp_path / 'linbocmd').mkdir()
+    monkeypatch.setattr(cli, 'fixOnbootDirPermissions', lambda: None)
+
+    rc = cli.main(['-i', 'r100-pc01', '-p', 'create_image:1,upload_image:1'])
+
+    assert rc == 0
+    content = (tmp_path / 'linbocmd' / 'r100-pc01.cmd').read_text()
+    assert content == 'create_image:1,upload_image:1\n'
+
+
 def test_onboot_dry_run_writes_dryrun_token_first(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli.environment, 'LINBODIR', str(tmp_path))
     (tmp_path / 'linbocmd').mkdir()

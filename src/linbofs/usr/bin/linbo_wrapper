@@ -122,7 +122,8 @@ fi
 
 # get environment
 source /usr/share/linbo/shell_functions
-echo "### $timestamp $(basename "$0") $@ ###"
+# do not log the linbo password
+echo "### $timestamp $(basename "$0") $(echo "$@" | sed 's/^linbo:.*/linbo:*****/;s/ linbo:.*/ linbo:*****/') ###"
 [ -n "$DRYRUN" ] && echo "### DRY RUN MODE - no commands will actually be executed ###"
 
 # process command line args
